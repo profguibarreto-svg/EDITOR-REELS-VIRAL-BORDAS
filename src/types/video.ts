@@ -50,6 +50,7 @@ export interface AudioSettings {
 }
 
 export interface VideoCropSettings {
+  autoDetectCrop?: boolean;
   cropTop: number; // 0 - 50 %
   cropBottom: number; // 0 - 50 %
   cropLeft: number; // 0 - 50 %

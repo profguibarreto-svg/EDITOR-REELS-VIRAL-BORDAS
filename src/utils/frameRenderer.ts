@@ -235,7 +235,8 @@ export function renderBackground(
   videoInput: ResolvedVideoInput | HTMLVideoElement | null,
   effects: VisualEffects,
   fitMode: 'contain-blur' | 'contain-solid' | 'cover',
-  backdropColor: string
+  backdropColor: string,
+  srcRect?: { sx: number; sy: number; sw: number; sh: number } | null
 ) {
   const resolved: ResolvedVideoInput | null =
     videoInput && 'source' in videoInput
@@ -252,6 +253,11 @@ export function renderBackground(
       : null;
 
   if (fitMode === 'contain-blur' && resolved) {
+    const sx = srcRect ? srcRect.sx : 0;
+    const sy = srcRect ? srcRect.sy : 0;
+    const sw = srcRect ? srcRect.sw : resolved.width;
+    const sh = srcRect ? srcRect.sh : resolved.height;
+
     const blurIntensity = Math.max(0, Math.min(100, effects.blurBackground ?? 25));
     const maxTinyDim = Math.max(18, Math.min(68, Math.round(70 - blurIntensity * 0.52)));
     const aspect = width / Math.max(1, height);
@@ -267,13 +273,23 @@ export function renderBackground(
     const ctxB = scratchB?.getContext('2d', { alpha: false }) as Canvas2DContext | null;
 
     if (scratchA && ctxA && scratchB && ctxB) {
-      const scale = Math.max(tinyW / resolved.width, tinyH / resolved.height) * 1.2;
-      const bgW = resolved.width * scale;
-      const bgH = resolved.height * scale;
+      const scale = Math.max(tinyW / Math.max(1, sw), tinyH / Math.max(1, sh)) * 1.2;
+      const bgW = sw * scale;
+      const bgH = sh * scale;
 
       ctxA.imageSmoothingEnabled = true;
       ctxA.imageSmoothingQuality = 'low';
-      ctxA.drawImage(resolved.source, (tinyW - bgW) / 2, (tinyH - bgH) / 2, bgW, bgH);
+      ctxA.drawImage(
+        resolved.source,
+        sx,
+        sy,
+        sw,
+        sh,
+        (tinyW - bgW) / 2,
+        (tinyH - bgH) / 2,
+        bgW,
+        bgH
+      );
 
       ctxB.imageSmoothingEnabled = true;
       ctxB.imageSmoothingQuality = 'low';
@@ -298,10 +314,10 @@ export function renderBackground(
       return;
     }
 
-    const fullScale = Math.max(width / resolved.width, height / resolved.height) * 1.25;
-    const fw = resolved.width * fullScale;
-    const fh = resolved.height * fullScale;
-    ctx.drawImage(resolved.source, (width - fw) / 2, (height - fh) / 2, fw, fh);
+    const fullScale = Math.max(width / Math.max(1, sw), height / Math.max(1, sh)) * 1.25;
+    const fw = sw * fullScale;
+    const fh = sh * fullScale;
+    ctx.drawImage(resolved.source, sx, sy, sw, sh, (width - fw) / 2, (height - fh) / 2, fw, fh);
 
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
     bgGrad.addColorStop(0, 'rgba(5, 10, 24, 0.56)');
@@ -535,7 +551,7 @@ export function renderCompositeFrame(params: {
     destRect!.dx + destRect!.dw >= width - 0.5 &&
     destRect!.dy + destRect!.dh >= height - 0.5;
 
-  // 1. Background (skipped if video covers 100% of canvas)
+  // 1. Background (skipped if video covers 100% of canvas; uses cropped srcRect to avoid border bleed)
   if (!videoCoversFullCanvas) {
     renderBackground(
       ctx,
@@ -544,7 +560,8 @@ export function renderCompositeFrame(params: {
       resolvedVideo,
       effects,
       crop.fitMode,
-      crop.backdropColor
+      crop.backdropColor,
+      srcRect
     );
   }
 

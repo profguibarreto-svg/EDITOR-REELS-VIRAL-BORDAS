@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   VideoCropSettings,
   VideoQueueItem,
@@ -7,13 +7,19 @@ import {
   Scissors,
   Crop,
   Maximize2,
-  Move,
   RotateCcw,
-  Eye,
-  Sliders,
   Sparkles,
+  Scan,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Layers,
 } from 'lucide-react';
 import { formatTime } from '../utils/geometryMath';
+import {
+  buildCropPatchFromDetection,
+  detectAutoCropForVideo,
+} from '../utils/autoCropDetector';
 
 interface VideoTrimmerCropProps {
   activeItem: VideoQueueItem | null;
@@ -21,6 +27,8 @@ interface VideoTrimmerCropProps {
   onUpdateCrop: (updated: Partial<VideoCropSettings>) => void;
   onUpdateTrim: (startTime: number, endTime: number) => void;
   onSeekPreview?: (time: number) => void;
+  queueCount?: number;
+  onAutoCropAllQueue?: () => Promise<string | null>;
 }
 
 export const VideoTrimmerCrop: React.FC<VideoTrimmerCropProps> = ({
@@ -29,18 +37,125 @@ export const VideoTrimmerCrop: React.FC<VideoTrimmerCropProps> = ({
   onUpdateCrop,
   onUpdateTrim,
   onSeekPreview,
+  queueCount = 0,
+  onAutoCropAllQueue,
 }) => {
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [isDetectingAll, setIsDetectingAll] = useState(false);
+  const [detectFeedback, setDetectFeedback] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setDetectFeedback(null);
+  }, [activeItem?.id]);
+
+  const runAutoDetectionForActive = async () => {
+    if (!activeItem || isDetecting) return;
+    setIsDetecting(true);
+    setDetectFeedback(null);
+    try {
+      const result = await detectAutoCropForVideo({
+        videoId: activeItem.id,
+        url: activeItem.url,
+        file: activeItem.file,
+        originalCached: activeItem.originalCached,
+        startTime: activeItem.trim.startTime,
+        endTime: activeItem.trim.endTime,
+        duration: activeItem.duration,
+      });
+      onUpdateCrop(buildCropPatchFromDetection(result));
+      const removedAny =
+        result.cropTop + result.cropBottom + result.cropLeft + result.cropRight > 0;
+      setDetectFeedback({
+        type: removedAny ? 'success' : 'info',
+        text: result.summary,
+      });
+    } catch (err) {
+      setDetectFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível analisar as bordas deste vídeo.',
+      });
+    } finally {
+      setIsDetecting(false);
+    }
+  };
+
+  const handleToggleAutoDetect = async (enabled: boolean) => {
+    onUpdateCrop({ autoDetectCrop: enabled });
+    if (enabled && activeItem) {
+      await runAutoDetectionForActive();
+    } else if (!enabled) {
+      setDetectFeedback(null);
+    }
+  };
+
+  const handleDetectAllClick = async () => {
+    if (!onAutoCropAllQueue || isDetectingAll) return;
+    setIsDetectingAll(true);
+    setDetectFeedback(null);
+    try {
+      const summary = await onAutoCropAllQueue();
+      if (summary) {
+        setDetectFeedback({ type: 'success', text: summary });
+      }
+    } catch (err) {
+      setDetectFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao analisar os vídeos da fila.',
+      });
+    } finally {
+      setIsDetectingAll(false);
+    }
+  };
+
+  const autoDetectEnabled = Boolean(cropSettings.autoDetectCrop);
+
   if (!activeItem) {
     return (
-      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 text-center text-slate-400 space-y-3">
-        <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 mx-auto">
-          <Scissors className="w-6 h-6" />
+      <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 space-y-5 shadow-lg">
+        {/* Allow enabling automatic border detection globally before adding videos */}
+        <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-2">
+          <label className="flex items-start justify-between gap-3 cursor-pointer">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 flex-shrink-0 mt-0.5">
+                <Scan className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-white">
+                  Detectar recorte de bordas automaticamente
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  Ao adicionar vídeos na fila, remove automaticamente bordas brancas, faixas pretas e legendas, centralizando o vídeo.
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={autoDetectEnabled}
+              onChange={(e) => handleToggleAutoDetect(e.target.checked)}
+              className="w-4 h-4 mt-1 accent-emerald-500 rounded cursor-pointer flex-shrink-0"
+            />
+          </label>
         </div>
-        <div>
-          <h3 className="text-sm font-bold text-white">Nenhum Vídeo Selecionado no Momento</h3>
-          <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-            Envie seus cortes na aba "Fila em Lote" ou clique no botão abaixo para carregar um vídeo de demonstração instantâneo.
-          </p>
+
+        <div className="py-4 text-center text-slate-400 space-y-3">
+          <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 mx-auto">
+            <Scissors className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-white">Nenhum Vídeo Selecionado no Momento</h3>
+            <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+              Envie seus cortes na aba "Fila em Lote" ou carregue um vídeo de demonstração para ajustar recorte e timeline em tempo real.
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -52,7 +167,9 @@ export const VideoTrimmerCrop: React.FC<VideoTrimmerCropProps> = ({
   const trimmedDuration = Math.max(0.1, endTime - startTime);
 
   const resetCrop = () => {
+    setDetectFeedback(null);
     onUpdateCrop({
+      autoDetectCrop: false,
       cropTop: 0,
       cropBottom: 0,
       cropLeft: 0,
@@ -186,7 +303,7 @@ export const VideoTrimmerCrop: React.FC<VideoTrimmerCropProps> = ({
             <div>
               <h3 className="text-sm font-bold text-white">Recorte de Bordas do Vídeo</h3>
               <p className="text-[11px] text-slate-400">
-                Elimine barras pretas e marcas d'água nos 4 lados
+                Elimine bordas brancas, barras pretas, legendas e marcas d'água nos 4 lados
               </p>
             </div>
           </div>
@@ -198,6 +315,88 @@ export const VideoTrimmerCrop: React.FC<VideoTrimmerCropProps> = ({
             <RotateCcw className="w-3 h-3" />
             Limpar Recortes
           </button>
+        </div>
+
+        {/* Auto-Crop Detection Option Card */}
+        <div
+          className={`p-3.5 rounded-xl border transition space-y-3 ${
+            autoDetectEnabled
+              ? 'bg-emerald-950/35 border-emerald-500/45'
+              : 'bg-slate-950/70 border-slate-800'
+          }`}
+        >
+          <div className="flex flex-col gap-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoDetectEnabled}
+                onChange={(e) => handleToggleAutoDetect(e.target.checked)}
+                disabled={isDetecting}
+                className="w-4 h-4 mt-0.5 accent-emerald-500 rounded cursor-pointer flex-shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Scan className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                  <span>Detectar recorte de bordas automaticamente</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  Identifica automaticamente bordas brancas, barras pretas e legendas nas extremidades, enquadrando o vídeo no centro.
+                </p>
+              </div>
+            </label>
+
+            <div className="flex items-center gap-2 flex-wrap pl-6">
+              <button
+                type="button"
+                onClick={runAutoDetectionForActive}
+                disabled={isDetecting || isDetectingAll}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-sm"
+              >
+                {isDetecting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {isDetecting ? 'Analisando...' : 'Detectar Agora'}
+              </button>
+
+              {onAutoCropAllQueue && queueCount > 1 && (
+                <button
+                  type="button"
+                  onClick={handleDetectAllClick}
+                  disabled={isDetecting || isDetectingAll}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition"
+                >
+                  {isDetectingAll ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  {isDetectingAll ? 'Analisando fila...' : `Detectar em Todos (${queueCount})`}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {detectFeedback && (
+            <div
+              role="status"
+              className={`px-3 py-2 rounded-lg text-[11px] flex items-center gap-2 border ${
+                detectFeedback.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
+                  : detectFeedback.type === 'error'
+                  ? 'bg-red-500/15 border-red-500/30 text-red-200'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-300'
+              }`}
+            >
+              {detectFeedback.type === 'error' ? (
+                <AlertCircle className="w-3.5 h-3.5 text-red-400 flex-shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+              )}
+              <span>{detectFeedback.text}</span>
+            </div>
+          )}
         </div>
 
         {/* 4-way Crop Sliders */}

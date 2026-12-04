@@ -28,6 +28,7 @@ export const DEFAULT_BRAND: ProfileBrand = {
 };
 
 export const DEFAULT_CROP: VideoCropSettings = {
+  autoDetectCrop: false,
   cropTop: 0,
   cropBottom: 0,
   cropLeft: 0,

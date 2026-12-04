@@ -21,6 +21,10 @@ import {
 import { downloadSingleVideo, downloadAllVideosAsZip } from './utils/exportZip';
 import { createSyntheticDemoVideo } from './utils/demoVideo';
 import {
+  buildCropPatchFromDetection,
+  detectAutoCropForVideo,
+} from './utils/autoCropDetector';
+import {
   DEFAULT_PROJECT_SETTINGS,
   cloneVideoSettings,
   collectReferencedBlobUrls,
@@ -443,6 +447,25 @@ export default function App() {
             probeVideoMetadata(item.url),
             saveOriginalVideoBlob(item.id, sourceFile),
           ]);
+
+          let autoCropPatch: Partial<VideoProjectSettings['crop']> | null = null;
+          if (templateSnapshot.crop.autoDetectCrop) {
+            try {
+              const detected = await detectAutoCropForVideo({
+                videoId: item.id,
+                url: item.url,
+                file: sourceFile,
+                originalCached: savedToDb,
+                startTime: 0,
+                endTime: meta.duration,
+                duration: meta.duration,
+              });
+              autoCropPatch = buildCropPatchFromDetection(detected);
+            } catch {
+              // keep default crop if detection fails
+            }
+          }
+
           setQueue((prev) =>
             prev.map((v) =>
               v.id === item.id
@@ -453,6 +476,12 @@ export default function App() {
                     height: meta.height,
                     thumbnailUrl: meta.thumbnailUrl,
                     trim: { startTime: 0, endTime: meta.duration },
+                    settings: autoCropPatch
+                      ? {
+                          ...v.settings,
+                          crop: { ...v.settings.crop, ...autoCropPatch },
+                        }
+                      : v.settings,
                     statusText: undefined,
                     errorMessage: null,
                     originalCached: savedToDb,
@@ -533,6 +562,35 @@ export default function App() {
       setActiveVideoId(demoWithSize.id);
       setEditScope('active');
 
+      if (globalSettingsRef.current.crop.autoDetectCrop) {
+        detectAutoCropForVideo({
+          videoId: demoWithSize.id,
+          url: demoWithSize.url,
+          file: demoFile,
+          originalCached: false,
+          startTime: 0,
+          endTime: demoWithSize.duration,
+          duration: demoWithSize.duration,
+        })
+          .then((detected) => {
+            const patch = buildCropPatchFromDetection(detected);
+            setQueue((prev) =>
+              prev.map((v) =>
+                v.id === demoWithSize.id
+                  ? {
+                      ...v,
+                      settings: {
+                        ...v.settings,
+                        crop: { ...v.settings.crop, ...patch },
+                      },
+                    }
+                  : v
+              )
+            );
+          })
+          .catch(() => {});
+      }
+
       if (demoFile) {
         saveOriginalVideoBlob(demoWithSize.id, demoFile)
           .then((saved) => {
@@ -560,6 +618,52 @@ export default function App() {
       });
     }
   };
+
+  const handleAutoCropAllQueue = useCallback(async (): Promise<string | null> => {
+    const items = queueRef.current.filter((v) => v.status !== 'error');
+    if (items.length === 0) return null;
+
+    let updatedCount = 0;
+    let adjustedCount = 0;
+
+    for (const item of items) {
+      try {
+        const result = await detectAutoCropForVideo({
+          videoId: item.id,
+          url: item.url,
+          file: item.file,
+          originalCached: item.originalCached,
+          startTime: item.trim.startTime,
+          endTime: item.trim.endTime,
+          duration: item.duration,
+        });
+        const patch = buildCropPatchFromDetection(result);
+        updatedCount++;
+        if (result.cropTop + result.cropBottom + result.cropLeft + result.cropRight > 0) {
+          adjustedCount++;
+        }
+        setQueue((prev) =>
+          prev.map((v) =>
+            v.id === item.id
+              ? {
+                  ...v,
+                  settings: {
+                    ...v.settings,
+                    crop: { ...v.settings.crop, ...patch },
+                  },
+                }
+              : v
+          )
+        );
+      } catch {
+        // skip unreadable video
+      }
+    }
+
+    return `${updatedCount} ${
+      updatedCount === 1 ? 'vídeo analisado' : 'vídeos analisados'
+    }: ${adjustedCount} com bordas/legendas removidas e centralizados.`;
+  }, []);
 
   const handleUpdateTrimById = (id: string, startTime: number, endTime: number) => {
     setQueue((prev) =>
@@ -1125,6 +1229,8 @@ export default function App() {
                           handleSeekPreview(activeItem.id, time);
                         }
                       }}
+                      queueCount={queue.length}
+                      onAutoCropAllQueue={handleAutoCropAllQueue}
                     />
                   )}
 
