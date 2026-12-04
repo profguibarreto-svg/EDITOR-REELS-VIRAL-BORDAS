@@ -3,11 +3,8 @@ import {
   FileText,
   Smartphone,
   SlidersHorizontal,
-  Download,
-  Code2,
 } from 'lucide-react';
 import { ExportSettings } from '../types/video';
-import { downloadLinuxPackage, downloadSourceCodeTxt } from '../utils/exportZip';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -152,29 +149,6 @@ export const Header: React.FC<HeaderProps> = ({
             <FileText className="w-3.5 h-3.5 text-blue-400" />
             <span className="hidden sm:inline">Auditoria & Docs</span>
             <span className="sm:hidden">Docs</span>
-          </button>
-
-          {/* Source Code Download */}
-          <button
-            type="button"
-            onClick={() => downloadSourceCodeTxt()}
-            title="Baixar arquivo único CODIGO_FONTE_GERAL.txt com todo o código-fonte do projeto"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-xs font-bold transition active:scale-95 cursor-pointer"
-          >
-            <Code2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Código Fonte</span>
-          </button>
-
-          {/* Linux Mint Package Download */}
-          <button
-            type="button"
-            onClick={() => downloadLinuxPackage()}
-            title="Baixar pacote completo com script ./iniciar.sh pronto para Linux Mint"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold transition shadow-md shadow-emerald-900/30 border border-emerald-400/30 active:scale-95 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Baixar para Linux</span>
-            <span className="sm:hidden">Linux</span>
           </button>
         </div>
       </div>

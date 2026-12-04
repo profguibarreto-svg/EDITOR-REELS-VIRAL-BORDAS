@@ -18,7 +18,7 @@ import {
   Database,
 } from 'lucide-react';
 import { formatTime } from '../utils/geometryMath';
-import { downloadLinuxPackage, isVideoOutputReady } from '../utils/exportZip';
+import { isVideoOutputReady } from '../utils/exportZip';
 import { getModifiedSections } from '../utils/projectSettings';
 import { VideoCacheStats, formatBytesCompact } from '../utils/videoCacheDB';
 
@@ -190,34 +190,6 @@ export const BatchQueue: React.FC<BatchQueueProps> = ({
           </div>
         </div>
       )}
-
-      {/* Linux Mint Download Banner */}
-      <div className="p-3 rounded-xl bg-gradient-to-r from-emerald-950/40 via-slate-900 to-teal-950/40 border border-emerald-500/30 flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
-            <Download className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-xs font-bold text-white flex items-center gap-2">
-              Programa para Linux Mint
-              <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                .zip
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-300">
-              Execute no seu PC com o script <code className="text-emerald-400 font-mono">./iniciar.sh</code>
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => downloadLinuxPackage()}
-          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer ml-auto"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Baixar Arquivo Linux (.zip)
-        </button>
-      </div>
 
       {/* Upload Dropzone */}
       <input

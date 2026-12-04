@@ -83,7 +83,8 @@ async function generateDemoMp4WithWebCodecs(
       codec: cand.codec,
       width: 720,
       height: 1280,
-      bitrate: 3_500_000,
+      bitrate: 5_000_000,
+      bitrateMode: 'variable',
       framerate: fps,
       latencyMode: 'realtime',
       hardwareAcceleration: cand.hardwareAcceleration,
@@ -95,6 +96,8 @@ async function generateDemoMp4WithWebCodecs(
         selected = {
           config: {
             ...(sup.config || cfg),
+            bitrate: 5_000_000,
+            bitrateMode: 'variable',
             latencyMode: 'realtime',
             hardwareAcceleration: cand.hardwareAcceleration,
             ...(cand.muxerCodec === 'avc' ? { avc: { format: 'avc' as const } } : {}),
@@ -198,10 +201,18 @@ async function generateDemoMp4WithWebCodecs(
       drawDemoFrame(ctx, sampleNumber, t, durationSec);
       const { timestampUs, durationUs } = computeCfrFrameTimestampUs(i, fps);
       const vf = new VideoFrame(canvas, { timestamp: timestampUs, duration: durationUs });
-      videoEncoder.encode(vf, { keyFrame: i % 12 === 0 });
+      videoEncoder.encode(vf, { keyFrame: i % 24 === 0 });
       vf.close();
-      if (videoEncoder.encodeQueueSize > 8) {
-        await new Promise<void>((r) => setTimeout(r, 4));
+      while (videoEncoder.encodeQueueSize > 6) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            videoEncoder.ondequeue = null;
+            resolve();
+          };
+          const timer = setTimeout(done, 40);
+          videoEncoder.ondequeue = done;
+        });
       }
     }
 

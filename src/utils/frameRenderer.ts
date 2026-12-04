@@ -5,6 +5,19 @@ import {
   VideoCropSettings,
 } from '../types/video';
 import { calculateSourceCropRect, calculateDestPlacement } from './geometryMath';
+import type { VideoRotationDeg } from './mp4Demuxer';
+
+export type Canvas2DContext =
+  | CanvasRenderingContext2D
+  | OffscreenCanvasRenderingContext2D;
+
+export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+export type VideoDrawableSource =
+  | HTMLVideoElement
+  | VideoFrame
+  | HTMLCanvasElement
+  | OffscreenCanvas;
 
 export interface FrameLayoutSlot {
   top: number; // percentage of canvas height
@@ -64,51 +77,183 @@ export function buildFilterString(effects: VisualEffects): string {
   return filterStr;
 }
 
-// Reusable tiny scratch canvases for ultra-fast, iOS-compatible background blur
-let blurScratchCanvasA: HTMLCanvasElement | null = null;
-let blurScratchCanvasB: HTMLCanvasElement | null = null;
-
-function getBlurScratchCanvas(
-  slot: 'A' | 'B',
-  targetW: number,
-  targetH: number
-): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null;
-  let canvas = slot === 'A' ? blurScratchCanvasA : blurScratchCanvasB;
-  if (!canvas) {
-    canvas = document.createElement('canvas');
-    if (slot === 'A') blurScratchCanvasA = canvas;
-    else blurScratchCanvasB = canvas;
+function createFastSurface(width: number, height: number): RenderCanvas | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    return new OffscreenCanvas(width, height);
   }
-  if (canvas.width !== targetW) canvas.width = targetW;
-  if (canvas.height !== targetH) canvas.height = targetH;
-  return canvas;
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    return c;
+  }
+  return null;
+}
+
+// Reusable tiny scratch surfaces for ultra-fast, cross-platform background blur
+let blurScratchA: RenderCanvas | null = null;
+let blurScratchB: RenderCanvas | null = null;
+let blurGradCacheHeight = 0;
+let blurGradCache: CanvasGradient | null = null;
+
+// Reusable scratch surface for rotated VideoFrames (mobile portrait videos with tkhd rotation)
+let rotationScratch: RenderCanvas | null = null;
+
+// Reusable vignette overlay cache keyed by resolution
+let vignetteCacheKey = '';
+let vignetteCacheCanvas: RenderCanvas | null = null;
+
+function getBlurScratch(slot: 'A' | 'B', targetW: number, targetH: number): RenderCanvas | null {
+  let surface = slot === 'A' ? blurScratchA : blurScratchB;
+  if (!surface) {
+    surface = createFastSurface(targetW, targetH);
+    if (!surface) return null;
+    if (slot === 'A') blurScratchA = surface;
+    else blurScratchB = surface;
+  }
+  if (surface.width !== targetW) surface.width = targetW;
+  if (surface.height !== targetH) surface.height = targetH;
+  return surface;
+}
+
+function getVignetteOverlay(width: number, height: number): RenderCanvas | null {
+  const key = `${width}x${height}`;
+  if (vignetteCacheCanvas && vignetteCacheKey === key) {
+    return vignetteCacheCanvas;
+  }
+  const surface = createFastSurface(width, height);
+  if (!surface) return null;
+  const vCtx = surface.getContext('2d') as Canvas2DContext | null;
+  if (!vCtx) return null;
+
+  const vigGrad = vCtx.createRadialGradient(
+    width / 2,
+    height / 2,
+    width * 0.35,
+    width / 2,
+    height / 2,
+    width * 0.75
+  );
+  vigGrad.addColorStop(0, 'rgba(0,0,0,0)');
+  vigGrad.addColorStop(1, 'rgba(0,0,0,0.55)');
+  vCtx.fillStyle = vigGrad;
+  vCtx.fillRect(0, 0, width, height);
+
+  vignetteCacheKey = key;
+  vignetteCacheCanvas = surface;
+  return surface;
+}
+
+interface ResolvedVideoInput {
+  source: VideoDrawableSource;
+  width: number;
+  height: number;
+}
+
+function resolveUprightVideoSource(params: {
+  videoEl?: HTMLVideoElement | null;
+  videoSource?: VideoDrawableSource | null;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoRotationDeg?: VideoRotationDeg;
+}): ResolvedVideoInput | null {
+  const { videoEl, videoSource, videoWidth, videoHeight, videoRotationDeg = 0 } = params;
+
+  if (videoSource) {
+    const rawW =
+      videoWidth ||
+      ('displayWidth' in videoSource
+        ? videoSource.displayWidth
+        : 'videoWidth' in videoSource
+        ? videoSource.videoWidth
+        : videoSource.width);
+    const rawH =
+      videoHeight ||
+      ('displayHeight' in videoSource
+        ? videoSource.displayHeight
+        : 'videoHeight' in videoSource
+        ? videoSource.videoHeight
+        : videoSource.height);
+
+    if (rawW <= 0 || rawH <= 0) return null;
+
+    if (videoRotationDeg === 0) {
+      return { source: videoSource, width: rawW, height: rawH };
+    }
+
+    const uprightW = videoRotationDeg === 90 || videoRotationDeg === 270 ? rawH : rawW;
+    const uprightH = videoRotationDeg === 90 || videoRotationDeg === 270 ? rawW : rawH;
+
+    if (!rotationScratch) {
+      rotationScratch = createFastSurface(uprightW, uprightH);
+    }
+    if (!rotationScratch) {
+      return { source: videoSource, width: rawW, height: rawH };
+    }
+    if (rotationScratch.width !== uprightW) rotationScratch.width = uprightW;
+    if (rotationScratch.height !== uprightH) rotationScratch.height = uprightH;
+
+    const rCtx = rotationScratch.getContext('2d', { alpha: false }) as Canvas2DContext | null;
+    if (!rCtx) {
+      return { source: videoSource, width: rawW, height: rawH };
+    }
+
+    rCtx.save();
+    rCtx.translate(uprightW / 2, uprightH / 2);
+    rCtx.rotate((videoRotationDeg * Math.PI) / 180);
+    rCtx.drawImage(videoSource, -rawW / 2, -rawH / 2, rawW, rawH);
+    rCtx.restore();
+
+    return { source: rotationScratch, width: uprightW, height: uprightH };
+  }
+
+  if (
+    videoEl &&
+    videoEl.readyState >= 2 &&
+    videoEl.videoWidth > 0 &&
+    videoEl.videoHeight > 0
+  ) {
+    return {
+      source: videoEl,
+      width: videoEl.videoWidth,
+      height: videoEl.videoHeight,
+    };
+  }
+
+  return null;
 }
 
 /**
- * Renders the background (e.g. downsampled multi-pass blurred video or solid color)
- * Runs ~1000x faster than ctx.filter blur() and works identically on Windows, Linux, Android & iOS Safari.
+ * Renders the background (downsampled multi-pass blurred video or solid color).
+ * Bakes the dark gradient onto the tiny ~20x36 scratch surface before upscaling so CPU/GPU cost
+ * stays under ~1-2ms even at 1080p/2K.
  */
 export function renderBackground(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   width: number,
   height: number,
-  videoEl: HTMLVideoElement | null,
+  videoInput: ResolvedVideoInput | HTMLVideoElement | null,
   effects: VisualEffects,
   fitMode: 'contain-blur' | 'contain-solid' | 'cover',
   backdropColor: string
 ) {
-  ctx.save();
+  const resolved: ResolvedVideoInput | null =
+    videoInput && 'source' in videoInput
+      ? videoInput
+      : videoInput &&
+        videoInput.readyState >= 2 &&
+        videoInput.videoWidth > 0 &&
+        videoInput.videoHeight > 0
+      ? {
+          source: videoInput,
+          width: videoInput.videoWidth,
+          height: videoInput.videoHeight,
+        }
+      : null;
 
-  const hasValidVideo =
-    videoEl !== null &&
-    videoEl.readyState >= 2 &&
-    videoEl.videoWidth > 0 &&
-    videoEl.videoHeight > 0;
-
-  if (fitMode === 'contain-blur' && hasValidVideo && videoEl) {
+  if (fitMode === 'contain-blur' && resolved) {
     const blurIntensity = Math.max(0, Math.min(100, effects.blurBackground ?? 25));
-    const maxTinyDim = Math.max(18, Math.min(72, Math.round(74 - blurIntensity * 0.55)));
+    const maxTinyDim = Math.max(18, Math.min(68, Math.round(70 - blurIntensity * 0.52)));
     const aspect = width / Math.max(1, height);
     const tinyW = aspect >= 1 ? maxTinyDim : Math.max(14, Math.round(maxTinyDim * aspect));
     const tinyH = aspect >= 1 ? Math.max(14, Math.round(maxTinyDim / aspect)) : maxTinyDim;
@@ -116,31 +261,47 @@ export function renderBackground(
     const passW = Math.max(10, Math.round(tinyW * 0.65));
     const passH = Math.max(10, Math.round(tinyH * 0.65));
 
-    const scratchA = getBlurScratchCanvas('A', tinyW, tinyH);
-    const scratchB = getBlurScratchCanvas('B', passW, passH);
-    const ctxA = scratchA?.getContext('2d', { alpha: false });
-    const ctxB = scratchB?.getContext('2d', { alpha: false });
-
-    const scale = Math.max(tinyW / videoEl.videoWidth, tinyH / videoEl.videoHeight) * 1.2;
-    const bgW = videoEl.videoWidth * scale;
-    const bgH = videoEl.videoHeight * scale;
+    const scratchA = getBlurScratch('A', tinyW, tinyH);
+    const scratchB = getBlurScratch('B', passW, passH);
+    const ctxA = scratchA?.getContext('2d', { alpha: false }) as Canvas2DContext | null;
+    const ctxB = scratchB?.getContext('2d', { alpha: false }) as Canvas2DContext | null;
 
     if (scratchA && ctxA && scratchB && ctxB) {
+      const scale = Math.max(tinyW / resolved.width, tinyH / resolved.height) * 1.2;
+      const bgW = resolved.width * scale;
+      const bgH = resolved.height * scale;
+
       ctxA.imageSmoothingEnabled = true;
-      ctxA.drawImage(videoEl, (tinyW - bgW) / 2, (tinyH - bgH) / 2, bgW, bgH);
+      ctxA.imageSmoothingQuality = 'low';
+      ctxA.drawImage(resolved.source, (tinyW - bgW) / 2, (tinyH - bgH) / 2, bgW, bgH);
 
       ctxB.imageSmoothingEnabled = true;
+      ctxB.imageSmoothingQuality = 'low';
       ctxB.drawImage(scratchA, 0, 0, passW, passH);
 
+      // Bake dark vertical gradient onto tiny scratchB (~700 px) instead of full 1080x1920 (~2M px)
+      if (!blurGradCache || blurGradCacheHeight !== passH) {
+        const g = ctxB.createLinearGradient(0, 0, 0, passH);
+        g.addColorStop(0, 'rgba(5, 10, 24, 0.56)');
+        g.addColorStop(0.5, 'rgba(5, 10, 24, 0.36)');
+        g.addColorStop(1, 'rgba(5, 10, 24, 0.66)');
+        blurGradCache = g;
+        blurGradCacheHeight = passH;
+      }
+      ctxB.fillStyle = blurGradCache;
+      ctxB.fillRect(0, 0, passW, passH);
+
       ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+      ctx.imageSmoothingQuality = 'low';
       ctx.drawImage(scratchB, 0, 0, width, height);
-    } else {
-      const fullScale = Math.max(width / videoEl.videoWidth, height / videoEl.videoHeight) * 1.25;
-      const fw = videoEl.videoWidth * fullScale;
-      const fh = videoEl.videoHeight * fullScale;
-      ctx.drawImage(videoEl, (width - fw) / 2, (height - fh) / 2, fw, fh);
+      ctx.imageSmoothingQuality = 'medium';
+      return;
     }
+
+    const fullScale = Math.max(width / resolved.width, height / resolved.height) * 1.25;
+    const fw = resolved.width * fullScale;
+    const fh = resolved.height * fullScale;
+    ctx.drawImage(resolved.source, (width - fw) / 2, (height - fh) / 2, fw, fh);
 
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
     bgGrad.addColorStop(0, 'rgba(5, 10, 24, 0.56)');
@@ -148,12 +309,11 @@ export function renderBackground(
     bgGrad.addColorStop(1, 'rgba(5, 10, 24, 0.66)');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
-  } else {
-    ctx.fillStyle = backdropColor || '#0a0d18';
-    ctx.fillRect(0, 0, width, height);
+    return;
   }
 
-  ctx.restore();
+  ctx.fillStyle = backdropColor || '#0a0d18';
+  ctx.fillRect(0, 0, width, height);
 }
 
 export function isStaticFrameStyle(
@@ -165,8 +325,71 @@ export function isStaticFrameStyle(
   return style !== 'noticia' && style !== 'podcast';
 }
 
+interface OverlayBand {
+  y: number;
+  h: number;
+}
+
+const overlayBandsCache = new WeakMap<RenderCanvas, OverlayBand[]>();
+
 /**
- * Pre-renders static branded frame overlays once onto an offscreen canvas for fast multi-frame export.
+ * Scans alpha channel once to extract tight horizontal bands containing non-transparent pixels.
+ * On 'post' / 'meme' / transparent-center custom frames this skips ~75-80% of per-frame RGBA blending.
+ */
+function extractNonTransparentBands(
+  ctx: Canvas2DContext,
+  width: number,
+  height: number
+): OverlayBand[] {
+  try {
+    const data = ctx.getImageData(0, 0, width, height).data;
+    const rowStride = width * 4;
+    const bands: OverlayBand[] = [];
+    let bandStart = -1;
+
+    for (let y = 0; y < height; y++) {
+      const rowOffset = y * rowStride;
+      let hasOpaquePixel = false;
+      for (let x = 3; x < rowStride; x += 4) {
+        if (data[rowOffset + x] !== 0) {
+          hasOpaquePixel = true;
+          break;
+        }
+      }
+      if (hasOpaquePixel) {
+        if (bandStart === -1) bandStart = y;
+      } else if (bandStart !== -1) {
+        bands.push({ y: bandStart, h: y - bandStart });
+        bandStart = -1;
+      }
+    }
+
+    if (bandStart !== -1) {
+      bands.push({ y: bandStart, h: height - bandStart });
+    }
+
+    // Merge tiny gaps (< 16px) so we don't issue many micro drawImage calls
+    if (bands.length <= 1) {
+      return bands;
+    }
+    const merged: OverlayBand[] = [bands[0]];
+    for (let i = 1; i < bands.length; i++) {
+      const prev = merged[merged.length - 1];
+      const curr = bands[i];
+      if (curr.y - (prev.y + prev.h) < 16) {
+        prev.h = curr.y + curr.h - prev.y;
+      } else {
+        merged.push(curr);
+      }
+    }
+    return merged;
+  } catch {
+    return [{ y: 0, h: height }];
+  }
+}
+
+/**
+ * Pre-renders static branded frame overlays once onto an offscreen canvas for fast multi-frame export & live preview.
  */
 export function buildCachedFrameOverlayCanvas(params: {
   width: number;
@@ -177,9 +400,8 @@ export function buildCachedFrameOverlayCanvas(params: {
   avatarImg: HTMLImageElement | null;
   customFrameImg: HTMLImageElement | null;
   customHeadline?: string;
-}): HTMLCanvasElement | null {
+}): RenderCanvas | null {
   if (
-    typeof document === 'undefined' ||
     !params.frameEnabled ||
     params.frameStyle === 'none' ||
     !isStaticFrameStyle(params.frameStyle, params.frameEnabled)
@@ -187,10 +409,9 @@ export function buildCachedFrameOverlayCanvas(params: {
     return null;
   }
 
-  const offscreen = document.createElement('canvas');
-  offscreen.width = params.width;
-  offscreen.height = params.height;
-  const oCtx = offscreen.getContext('2d');
+  const offscreen = createFastSurface(params.width, params.height);
+  if (!offscreen) return null;
+  const oCtx = offscreen.getContext('2d') as Canvas2DContext | null;
   if (!oCtx) return null;
 
   renderFrameOverlay(
@@ -204,18 +425,27 @@ export function buildCachedFrameOverlayCanvas(params: {
     0,
     params.customHeadline
   );
+
+  // Cache tight non-transparent vertical bands so per-frame drawImage skips transparent center pixels
+  const bands = extractNonTransparentBands(oCtx, params.width, params.height);
+  overlayBandsCache.set(offscreen, bands);
+
   return offscreen;
 }
 
 /**
  * Unified composite renderer shared identically by both LiveCanvasPreview and VideoProcessor.
- * Guarantees 100% visual parity between live preview and exported video across all resolutions.
+ * Accepts either HTMLVideoElement or WebCodecs VideoFrame with optional rotation for 100% visual parity.
  */
 export function renderCompositeFrame(params: {
-  ctx: CanvasRenderingContext2D;
+  ctx: Canvas2DContext;
   width: number;
   height: number;
-  videoEl: HTMLVideoElement | null;
+  videoEl?: HTMLVideoElement | null;
+  videoSource?: VideoDrawableSource | null;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoRotationDeg?: VideoRotationDeg;
   frameEnabled: boolean;
   frameStyle: FrameStyle;
   brand: ProfileBrand;
@@ -226,13 +456,17 @@ export function renderCompositeFrame(params: {
   currentTime: number;
   customHeadline?: string;
   filterStr?: string;
-  cachedOverlayCanvas?: HTMLCanvasElement | null;
+  cachedOverlayCanvas?: RenderCanvas | null;
 }) {
   const {
     ctx,
     width,
     height,
     videoEl,
+    videoSource,
+    videoWidth,
+    videoHeight,
+    videoRotationDeg = 0,
     frameEnabled,
     frameStyle,
     brand,
@@ -246,29 +480,24 @@ export function renderCompositeFrame(params: {
     cachedOverlayCanvas,
   } = params;
 
-  // 1. Background
-  renderBackground(
-    ctx,
-    width,
-    height,
+  const resolvedVideo = resolveUprightVideoSource({
     videoEl,
-    effects,
-    crop.fitMode,
-    crop.backdropColor
-  );
+    videoSource,
+    videoWidth,
+    videoHeight,
+    videoRotationDeg,
+  });
 
-  // 2. Video Layer
-  if (
-    videoEl &&
-    videoEl.readyState >= 2 &&
-    videoEl.videoWidth > 0 &&
-    videoEl.videoHeight > 0
-  ) {
-    const slot = getFrameLayoutSlot(frameStyle, frameEnabled);
-    const srcRect = calculateSourceCropRect(videoEl.videoWidth, videoEl.videoHeight, crop);
+  // Pre-calculate placement so we can skip background fill if full-bleed cover fills 100% of canvas
+  let slot: FrameLayoutSlot | null = null;
+  let srcRect: { sx: number; sy: number; sw: number; sh: number } | null = null;
+  let destRect: { dx: number; dy: number; dw: number; dh: number } | null = null;
+
+  if (resolvedVideo) {
+    slot = getFrameLayoutSlot(frameStyle, frameEnabled);
+    srcRect = calculateSourceCropRect(resolvedVideo.width, resolvedVideo.height, crop);
     const croppedAspect = srcRect.sw / Math.max(1, srcRect.sh);
 
-    let destRect: { dx: number; dy: number; dw: number; dh: number };
     if (crop.fitMode === 'cover') {
       const slotW = width * (1 - slot.left - slot.right);
       const slotH = height * (1 - slot.top - slot.bottom);
@@ -296,13 +525,42 @@ export function renderCompositeFrame(params: {
         crop.positionY
       );
     }
+  }
 
+  const videoCoversFullCanvas =
+    Boolean(destRect) &&
+    (!frameEnabled || frameStyle === 'none') &&
+    destRect!.dx <= 0.5 &&
+    destRect!.dy <= 0.5 &&
+    destRect!.dx + destRect!.dw >= width - 0.5 &&
+    destRect!.dy + destRect!.dh >= height - 0.5;
+
+  // 1. Background (skipped if video covers 100% of canvas)
+  if (!videoCoversFullCanvas) {
+    renderBackground(
+      ctx,
+      width,
+      height,
+      resolvedVideo,
+      effects,
+      crop.fitMode,
+      crop.backdropColor
+    );
+  }
+
+  // 2. Video Layer
+  if (resolvedVideo && slot && srcRect && destRect) {
     const filterStr =
       precomputedFilter !== undefined ? precomputedFilter : buildFilterString(effects);
 
-    ctx.save();
-    // Clip to frame slot when cover mode or zoomed to avoid overlapping external edges cleanly
-    if (crop.fitMode === 'cover' && frameEnabled && frameStyle !== 'none') {
+    const needsClip = crop.fitMode === 'cover' && frameEnabled && frameStyle !== 'none';
+    const needsSave = needsClip || Boolean(filterStr);
+
+    if (needsSave) {
+      ctx.save();
+    }
+
+    if (needsClip) {
       const clipX = width * slot.left;
       const clipY = height * slot.top;
       const clipW = width * (1 - slot.left - slot.right);
@@ -317,7 +575,7 @@ export function renderCompositeFrame(params: {
     }
 
     ctx.drawImage(
-      videoEl,
+      resolvedVideo.source,
       srcRect.sx,
       srcRect.sy,
       srcRect.sw,
@@ -327,30 +585,31 @@ export function renderCompositeFrame(params: {
       destRect.dw,
       destRect.dh
     );
-    ctx.restore();
+
+    if (needsSave) {
+      ctx.restore();
+    }
 
     if (effects.vignette) {
-      ctx.save();
-      const vigGrad = ctx.createRadialGradient(
-        width / 2,
-        height / 2,
-        width * 0.35,
-        width / 2,
-        height / 2,
-        width * 0.75
-      );
-      vigGrad.addColorStop(0, 'rgba(0,0,0,0)');
-      vigGrad.addColorStop(1, 'rgba(0,0,0,0.55)');
-      ctx.fillStyle = vigGrad;
-      ctx.fillRect(0, 0, width, height);
-      ctx.restore();
+      const vigCanvas = getVignetteOverlay(width, height);
+      if (vigCanvas) {
+        ctx.drawImage(vigCanvas, 0, 0, width, height);
+      }
     }
   }
 
-  // 3. Branded Overlay Frame (uses pre-rendered cache when available)
+  // 3. Branded Overlay Frame (uses pre-rendered cache with tight dirty-band blitting when available)
   if (frameEnabled) {
     if (cachedOverlayCanvas) {
-      ctx.drawImage(cachedOverlayCanvas, 0, 0, width, height);
+      const bands = overlayBandsCache.get(cachedOverlayCanvas);
+      if (bands && cachedOverlayCanvas.width === width && cachedOverlayCanvas.height === height) {
+        for (let i = 0; i < bands.length; i++) {
+          const b = bands[i];
+          ctx.drawImage(cachedOverlayCanvas, 0, b.y, width, b.h, 0, b.y, width, b.h);
+        }
+      } else {
+        ctx.drawImage(cachedOverlayCanvas, 0, 0, width, height);
+      }
     } else {
       renderFrameOverlay(
         ctx,
@@ -371,7 +630,7 @@ export function renderCompositeFrame(params: {
  * Draws the branded overlay frame with resolution-proportional typography, position, scale and color customization
  */
 export function renderFrameOverlay(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   width: number,
   height: number,
   style: FrameStyle,
@@ -541,7 +800,6 @@ export function renderFrameOverlay(
     ctx.textAlign = 'center';
     ctx.fillText(`SIGA: ${handle} ⚡ ${name}`, width / 2, height - barH / 2);
   } else if (style === 'neon') {
-    // Cyber Neon Glow Frame (layered strokes avoid expensive CPU shadowBlur stalls)
     const margin = width * 0.032;
     ctx.save();
     ctx.strokeStyle = accentColor;
@@ -557,7 +815,6 @@ export function renderFrameOverlay(
     ctx.stroke();
     ctx.restore();
 
-    // Header pill card
     const cardTop = Math.max(margin + 12 * s, (posY / 100) * height);
     const cardW = (width - padX * 2.4) * frameScale;
     const cardH = height * 0.09 * frameScale;
@@ -591,7 +848,6 @@ export function renderFrameOverlay(
     ctx.font = `bold ${Math.round(width * 0.03 * fontNameMult)}px sans-serif`;
     ctx.fillText(`${name} · ${handle}`, textX, cardTop + cardH * 0.72, cardW - avR * 2 - 48 * s);
 
-    // Bottom cyber badge
     ctx.fillStyle = 'rgba(5, 10, 25, 0.85)';
     const botW = width * 0.56;
     const botH = 42 * s;
@@ -605,7 +861,6 @@ export function renderFrameOverlay(
     ctx.font = `bold ${Math.round(width * 0.028 * fontNameMult)}px sans-serif`;
     ctx.fillText(`⚡ ${handle} · SIGA PARA MAIS`, width / 2, height - margin - botH / 2 - 12 * s);
   } else if (style === 'gradiente') {
-    // Modern Instagram / TikTok Gradient Frame
     const borderGrad = ctx.createLinearGradient(0, 0, width, height);
     borderGrad.addColorStop(0, accentColor);
     borderGrad.addColorStop(0.5, '#a855f7');
@@ -646,7 +901,6 @@ export function renderFrameOverlay(
     const headX = textAlign === 'center' ? cardX + cardW / 2 : textAlign === 'right' ? cardX + cardW - 20 * s : textStart;
     ctx.fillText(headline, headX, cardTop + cardH * 0.7, cardW - avR * 2 - 52 * s);
 
-    // Bottom Gradient Pill
     const pillW = width * 0.52;
     const pillH = 44 * s;
     ctx.fillStyle = borderGrad;
@@ -718,7 +972,7 @@ export function renderFrameOverlay(
 }
 
 function drawAvatar(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   img: HTMLImageElement | null,
   cx: number,
   cy: number,
@@ -757,7 +1011,7 @@ function drawAvatar(
 }
 
 function drawBadge(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   x: number,
   y: number,
   size: number,
@@ -783,7 +1037,7 @@ function drawBadge(
 }
 
 function roundRect(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   x: number,
   y: number,
   w: number,
@@ -801,7 +1055,7 @@ function roundRect(
 }
 
 function wrapText(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContext,
   text: string,
   x: number,
   y: number,

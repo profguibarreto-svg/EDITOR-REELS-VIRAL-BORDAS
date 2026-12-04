@@ -149,3 +149,64 @@ export function shouldUseDeterministicSeek(params: {
     (Math.max(0.25, params.speed || 1) / Math.max(1, params.targetFps || 30)) * 1000;
   return params.avgFrameWorkMs > sourceStepMs * 1.45;
 }
+
+/**
+ * Given a sorted array of decoded frame presentation timestamps (microseconds) and a target
+ * source timestamp, picks the index of the frame closest to targetUs.
+ */
+export function pickNearestFrameTimestampIndex(
+  sortedTimestampsUs: readonly number[],
+  targetUs: number
+): number {
+  const len = sortedTimestampsUs.length;
+  if (len <= 1) return 0;
+
+  let lo = 0;
+  let hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sortedTimestampsUs[mid] < targetUs) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  if (lo === 0) return 0;
+  const prevDiff = Math.abs(targetUs - sortedTimestampsUs[lo - 1]);
+  const currDiff = Math.abs(sortedTimestampsUs[lo] - targetUs);
+  return prevDiff <= currDiff ? lo - 1 : lo;
+}
+
+/**
+ * Computes an optimal GOP keyframe interval (~2s) that balances fast seeking, compression,
+ * and reduced software/hardware encoding overhead.
+ */
+export function computeOptimalKeyframeInterval(fps: number): number {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  return Math.max(30, Math.min(120, safeFps * 2));
+}
+
+/**
+ * Computes an efficient target bitrate in bps that prevents software H.264 encoders (OpenH264)
+ * from stalling on aggressive rate-control re-encoding passes at high resolutions.
+ */
+export function selectEffectiveEncoderBitrate(
+  requestedBitrateMbps: number,
+  width: number,
+  height: number
+): number {
+  const pixels = Math.max(1, width * height);
+  const requestedBps = Math.max(1_500_000, Math.round((requestedBitrateMbps || 8) * 1_000_000));
+  if (pixels >= 2560 * 1440) {
+    return Math.max(requestedBps, 12_000_000);
+  }
+  if (pixels >= 1920 * 1080) {
+    return Math.max(requestedBps, 8_000_000);
+  }
+  if (pixels >= 1280 * 720) {
+    return Math.max(requestedBps, 5_000_000);
+  }
+  return requestedBps;
+}
+

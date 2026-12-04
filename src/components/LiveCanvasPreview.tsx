@@ -1,7 +1,11 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { VideoProjectSettings, VideoQueueItem } from '../types/video';
 import { formatTime } from '../utils/geometryMath';
-import { buildFilterString, renderCompositeFrame } from '../utils/frameRenderer';
+import {
+  buildFilterString,
+  buildCachedFrameOverlayCanvas,
+  renderCompositeFrame,
+} from '../utils/frameRenderer';
 import { getSupportedMimeType } from '../utils/videoProcessor';
 import { isVideoOutputReady } from '../utils/exportZip';
 import {
@@ -160,6 +164,31 @@ export const LiveCanvasPreview: React.FC<LiveCanvasPreviewProps> = ({
     }
   }, [exportSettings.speed]);
 
+  const canvasW = 720;
+  const canvasH =
+    exportSettings.aspectRatio === '9:16'
+      ? 1280
+      : exportSettings.aspectRatio === '1:1'
+      ? 720
+      : 405;
+
+  const filterStr = useMemo(() => buildFilterString(effects), [effects]);
+
+  const cachedOverlayCanvas = useMemo(
+    () =>
+      buildCachedFrameOverlayCanvas({
+        width: canvasW,
+        height: canvasH,
+        frameEnabled,
+        frameStyle,
+        brand,
+        avatarImg: avatarImgRef.current,
+        customFrameImg: customFrameImgRef.current,
+        customHeadline,
+      }),
+    [canvasW, canvasH, frameEnabled, frameStyle, brand, customHeadline, assetTick]
+  );
+
   const drawSingleFrame = useCallback(() => {
     const canvas = canvasRef.current;
     const video = videoRef.current;
@@ -198,8 +227,6 @@ export const LiveCanvasPreview: React.FC<LiveCanvasPreviewProps> = ({
       }
     }
 
-    const filterStr = buildFilterString(effects);
-
     renderCompositeFrame({
       ctx,
       width: w,
@@ -215,6 +242,7 @@ export const LiveCanvasPreview: React.FC<LiveCanvasPreviewProps> = ({
       currentTime: video ? video.currentTime : 0,
       customHeadline,
       filterStr,
+      cachedOverlayCanvas,
     });
   }, [
     activeItem,
@@ -227,7 +255,9 @@ export const LiveCanvasPreview: React.FC<LiveCanvasPreviewProps> = ({
     crop,
     effects,
     customHeadline,
-    assetTick,
+    filterStr,
+    cachedOverlayCanvas,
+    isPlaying,
   ]);
 
   // Main render loop (only schedules RAF while actively playing)
@@ -311,14 +341,6 @@ export const LiveCanvasPreview: React.FC<LiveCanvasPreviewProps> = ({
       : exportSettings.aspectRatio === '1:1'
       ? 'aspect-square max-h-[500px]'
       : 'aspect-video max-h-[360px]';
-
-  const canvasW = 720;
-  const canvasH =
-    exportSettings.aspectRatio === '9:16'
-      ? 1280
-      : exportSettings.aspectRatio === '1:1'
-      ? 720
-      : 405;
 
   const detectedFormat = getSupportedMimeType();
   const isOutputWebm =

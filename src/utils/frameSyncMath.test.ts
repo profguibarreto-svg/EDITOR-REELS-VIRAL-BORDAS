@@ -7,6 +7,9 @@ import {
   computeFrameWaitCapMs,
   evaluateFrameSyncAction,
   shouldUseDeterministicSeek,
+  pickNearestFrameTimestampIndex,
+  computeOptimalKeyframeInterval,
+  selectEffectiveEncoderBitrate,
 } from './frameSyncMath';
 
 test('buildWebCodecsCandidateSpecs prioritizes prefer-hardware then Baseline software H.264', () => {
@@ -93,3 +96,27 @@ test('shouldUseDeterministicSeek uses deterministic seeking for software or slow
     true
   );
 });
+
+test('pickNearestFrameTimestampIndex finds exact and closest decoded frame indices', () => {
+  const pts = [0, 41667, 83333, 125000, 166667];
+  assert.equal(pickNearestFrameTimestampIndex(pts, 0), 0);
+  assert.equal(pickNearestFrameTimestampIndex(pts, 20000), 0);
+  assert.equal(pickNearestFrameTimestampIndex(pts, 33333), 1);
+  assert.equal(pickNearestFrameTimestampIndex(pts, 100000), 2);
+  assert.equal(pickNearestFrameTimestampIndex(pts, 999999), 4);
+});
+
+test('computeOptimalKeyframeInterval targets 2-second GOP bounds', () => {
+  assert.equal(computeOptimalKeyframeInterval(24), 48);
+  assert.equal(computeOptimalKeyframeInterval(30), 60);
+  assert.equal(computeOptimalKeyframeInterval(60), 120);
+  assert.equal(computeOptimalKeyframeInterval(12), 30);
+});
+
+test('selectEffectiveEncoderBitrate guarantees fast-encode headroom per resolution', () => {
+  assert.equal(selectEffectiveEncoderBitrate(4, 1080, 1920), 8_000_000);
+  assert.equal(selectEffectiveEncoderBitrate(12, 1080, 1920), 12_000_000);
+  assert.equal(selectEffectiveEncoderBitrate(4, 720, 1280), 5_000_000);
+  assert.equal(selectEffectiveEncoderBitrate(8, 1440, 2560), 12_000_000);
+});
+
